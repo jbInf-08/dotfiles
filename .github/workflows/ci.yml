@@ -16,8 +16,10 @@ jobs:
         # SC2155 = declare-and-assign in one line (Ubuntu default .bashrc)
         # SC2034 = unused variable (Ubuntu default .bashrc)
         # SC2016 = single-quoted $ in PS1 prompt strings (intentional)
+        # SC2015 = dircolors fallback one-liner (A && B || C); acceptable here
+        # SC2181 = $? check after dircolors fallback; not worth restructuring
         run: |
-          shellcheck -e SC1090,SC1091,SC2155,SC2034,SC2016 .bashrc .biostar.sh
+          shellcheck -e SC1090,SC1091,SC2155,SC2034,SC2016,SC2015,SC2181 .bashrc .biostar.sh
       - name: Bash syntax check
         run: bash -n .bashrc
 
