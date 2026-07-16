@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 #
 # A minimal BASH profile.
 #
