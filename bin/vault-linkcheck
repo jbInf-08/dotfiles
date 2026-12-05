@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""vault-linkcheck — find broken [[wikilinks]] in the Obsidian vault.
+
+Resolves links the way Obsidian does by default: by note name (file name
+without .md, case-insensitive), anywhere in the vault; [[Note#Heading]] and
+[[Note|alias]] resolve by the note part; ![[file.png]] embeds resolve against
+any file name. Links inside fenced code blocks and inline code are ignored.
+
+    vault-linkcheck                 # $VAULT_DIR, else the SE & CS vault
+    vault-linkcheck /path/to/vault
+    vault-linkcheck --headings      # also check [[Note#Heading]] targets
+
+Exit status 1 if anything is broken.
+"""
+import os
+import re
+import sys
+
+DEFAULT = os.environ.get("VAULT_DIR", "/mnt/d/OffloadFromC/jvboy_Documents/DevReference/.obsidian/SE & CS")
+LINK = re.compile(r"(!?)\[\[([^\]\n]+?)\]\]")
+FENCE = re.compile(r"^\s*(```|~~~)")
+INLINE_CODE = re.compile(r"`[^`\n]*`")
+
+
+def slug(heading):
+    return re.sub(r"\s+", " ", heading.strip().lower())
+
+
+def main(argv):
+    check_headings = "--headings" in argv
+    args = [a for a in argv if not a.startswith("--")]
+    root = args[0] if args else DEFAULT
+    notes, files, headings = {}, set(), {}
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if not d.startswith(".")]
+        for fn in fns:
+            files.add(fn.lower())
+            if fn.endswith(".md"):
+                path = os.path.join(dp, fn)
+                notes.setdefault(fn[:-3].lower(), path)
+    if check_headings:
+        for name, path in notes.items():
+            hs = set()
+            for line in open(path, encoding="utf-8", errors="replace"):
+                m = re.match(r"^#{1,6}\s+(.*)", line)
+                if m:
+                    hs.add(slug(m.group(1)))
+            headings[name] = hs
+    broken, n_links = [], 0
+    for name, path in sorted(notes.items()):
+        in_fence = False
+        for lineno, line in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
+            if FENCE.match(line):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            for embed, target in LINK.findall(INLINE_CODE.sub("", line)):
+                n_links += 1
+                target = target.split("|", 1)[0].replace("\\", "").strip()
+                note, _, heading = target.partition("#")
+                note = note.strip()
+                rel = os.path.relpath(path, root)
+                if not note:  # [[#Heading]] in the same note
+                    continue
+                key = os.path.basename(note).lower()
+                if key.endswith(".md"):
+                    key = key[:-3]
+                if key in notes:
+                    if check_headings and heading and slug(heading) not in headings.get(key, ()):
+                        broken.append(f"{rel}:{lineno}: missing heading [[{target}]]")
+                elif embed and key in files:
+                    pass
+                elif key in files:
+                    pass
+                else:
+                    broken.append(f"{rel}:{lineno}: [[{target}]]")
+    for b in broken:
+        print(b)
+    print(f"{len(notes)} notes, {n_links} links, {len(broken)} broken")
+    return 1 if broken else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

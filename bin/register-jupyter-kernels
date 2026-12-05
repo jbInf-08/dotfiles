@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Register every conda environment that has ipykernel as a Jupyter kernel, so a
+# single JupyterLab can reach all of them.
+#
+# WHY: each environment ships its own jupyterlab, which means launching a
+# different server per domain and losing one notebook's kernel when you switch.
+# Registering kernels centrally means one `jupyter lab` and a kernel dropdown.
+#
+# Usage: register-jupyter-kernels [--install-missing]
+#   --install-missing  also install ipykernel into envs that lack it
+set -uo pipefail
+
+MAMBA="${MAMBA_EXE:-$HOME/bin/micromamba}"
+ROOT="${MAMBA_ROOT_PREFIX:-$HOME/micromamba}"
+INSTALL_MISSING=0
+[ "${1:-}" = "--install-missing" ] && INSTALL_MISSING=1
+
+registered=0; skipped=0; installed=0
+
+for envdir in "$ROOT"/envs/*/; do
+    name=$(basename "$envdir")
+    py="$envdir/bin/python"
+    [ -x "$py" ] || { echo "  [skip] $name (no python)"; skipped=$((skipped+1)); continue; }
+
+    if ! "$py" -c "import ipykernel" >/dev/null 2>&1; then
+        if [ "$INSTALL_MISSING" -eq 1 ]; then
+            echo "  [inst] $name — adding ipykernel"
+            "$MAMBA" install -n "$name" -y -q -c conda-forge ipykernel >/dev/null 2>&1 \
+                && installed=$((installed+1)) \
+                || { echo "  [skip] $name (ipykernel install failed)"; skipped=$((skipped+1)); continue; }
+        else
+            echo "  [skip] $name (no ipykernel; use --install-missing)"
+            skipped=$((skipped+1)); continue
+        fi
+    fi
+
+    if "$py" -m ipykernel install --user --name "$name" \
+            --display-name "Python (${name})" >/dev/null 2>&1; then
+        echo "  [ok]   $name"
+        registered=$((registered+1))
+    else
+        echo "  [FAIL] $name"
+        skipped=$((skipped+1))
+    fi
+done
+
+echo
+echo "registered: $registered | newly given ipykernel: $installed | skipped: $skipped"
+echo
+echo "=== kernels now available ==="
+jupyter kernelspec list 2>/dev/null || "$ROOT/envs/bioinfo/bin/jupyter" kernelspec list 2>/dev/null
+echo
+echo "Launch one server for everything:  micromamba run -n bioinfo jupyter lab"

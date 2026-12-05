@@ -1,0 +1,30 @@
+[wsl2]
+# Raised 16GB -> 24GB so STAR could build a human genome index, then
+# 24GB -> 28GB on 2026-08-13 for the MetaPhlAn bowtie2 index build.
+#
+# WHY 28: bowtie2-build for mpa_vJan26_CHOCOPhlAnSGB_202605 needs ~22 GiB
+# resident (measured: total-vm 41292060kB, anon-rss 22954324kB). At 24GB there
+# was no headroom left for the OS, so the build exhausted memory and the kernel
+# fired the GLOBAL OOM killer — which does not politely kill just the offender.
+# It killed interactive shells, running jobs and blastn:
+#     init.scope: Killing process 731 (bash), 735 (micromamba), 737 (blastn)
+# That is what made WSL terminal windows close "by themselves".
+#
+# Machine has 32GB physical, so 28GB left only 4GB for Windows. It was
+# deliberately temporary, and on 2026-12-05 it went back to 24GB: the index is
+# built (mpa_vJan26_CHOCOPhlAnSGB_202605.*.bt2l on F:). Raise it to 28GB again
+# only for a job that needs it, and lower it afterwards.
+#
+# Separately, long memory-hungry jobs should run inside a capped systemd scope
+# (systemd-run --scope -p MemoryMax=...) so a runaway is killed on its own
+# instead of becoming a system-wide OOM event. See
+# references/fix-metaphlan-index.sh.
+memory=24GB
+processors=8
+# Generous swap so a brief spike during index building degrades instead of
+# getting OOM-killed an hour into the job.
+swap=16GB
+# Keep the swap file OFF C:. By default WSL puts it in %TEMP% on C:, which is a
+# 120 GB drive that hit 0.5 GB free on 2026-12-05 - a swap file growing toward
+# 16 GB into a full system drive. D: holds the Ubuntu disk already.
+swapFile=D:\\WSL\\swap.vhdx

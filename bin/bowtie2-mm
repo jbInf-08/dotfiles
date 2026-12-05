@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# bowtie2 with --mm forced on. Needed because the MetaPhlAn index lives on
+# /mnt/f (v9fs) and bowtie2's non-mmap loader issues a single read() larger than
+# the Linux 0x7FFFF000 ceiling, which fails with:
+#     Error reading _ebwt[] array: 2147479552, 6836180096
+exec "$HOME/micromamba/envs/metagenomics/bin/bowtie2" --mm "$@"

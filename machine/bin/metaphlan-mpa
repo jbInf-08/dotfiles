@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# metaphlan, with the two things this machine requires already applied.
+#
+# 1. --bowtie2_exe points at a shim that forces bowtie2 --mm.
+#    The index lives on /mnt/f, which is v9fs. bowtie2's normal loader issues a
+#    single read() for the whole _ebwt array (6.84 GB) and Linux caps one read()
+#    at 0x7FFFF000 = 2147479552 bytes, so it dies with:
+#        Error reading _ebwt[] array: 2147479552, 6836180096
+#    That looks like a corrupt index and is not one — the tarball md5 matches the
+#    server and dd reads all 7.93 GB of .1.bt2l fine. --mm memory-maps instead and
+#    never takes that path.
+#
+# 2. --db_dir defaults to the installed database, so you do not have to type it.
+#
+# MEMORY: a profiling run holds ~23 GB in bowtie2-align-l plus ~3.3 GB in the
+# Python parent, about 26.4 GB of the 27.4 GiB this VM has. Do not run it
+# alongside STAR or another large aligner. To keep a runaway from triggering a
+# global OOM that kills unrelated shells, prefix with:
+#     systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=8G
+#
+# Usage: exactly like metaphlan. e.g.
+#     scripts/metaphlan reads.fastq.gz --input_type fastq -o profile.txt --nproc 8
+set -uo pipefail
+
+MAMBA="${MAMBA_EXE:-$HOME/bin/micromamba}"
+ENV=metagenomics
+DB=/mnt/f/biodata/reference/metaphlan
+SHIM="$HOME/bin/bowtie2-mm"
+
+# Create the shim on first use so a fresh checkout works without extra setup.
+if [ ! -x "$SHIM" ]; then
+    mkdir -p "$HOME/bin"
+    cat > "$SHIM" <<'EOF'
+#!/usr/bin/env bash
+# bowtie2 with --mm forced on; see scripts/metaphlan for why.
+exec "$HOME/micromamba/envs/metagenomics/bin/bowtie2" --mm "$@"
+EOF
+    chmod +x "$SHIM"
+    echo "metaphlan: installed bowtie2 --mm shim at $SHIM" >&2
+fi
+
+# Let the caller override --db_dir / --index / --bowtie2_exe by passing their own.
+args=("$@")
+has () { for a in "${args[@]}"; do [ "$a" = "$1" ] && return 0; done; return 1; }
+
+extra=()
+has --bowtie2_exe || extra+=(--bowtie2_exe "$SHIM")
+has --db_dir      || extra+=(--db_dir "$DB")
+
+exec "$MAMBA" run -n "$ENV" metaphlan "${args[@]}" "${extra[@]}"

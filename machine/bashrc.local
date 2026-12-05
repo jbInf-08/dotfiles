@@ -1,0 +1,11 @@
+# ~/.bashrc.local for this workstation (sourced by .bashrc). Not portable:
+# these paths exist only on this machine.
+
+# ---- BIODATA REFERENCE PATHS (added 2026-08-11) ----
+export BIODATA=/mnt/f/biodata
+export CHECKM2DB="/mnt/f/biodata/reference/checkm2/CheckM2_database/uniref100.KO.1.dmnd"
+export BUSCO_DOWNLOAD_PATH="/mnt/f/biodata/reference/busco_downloads"
+export BAKTA_DB="/mnt/f/biodata/reference/bakta/db-light"
+export VEP_CACHE="/mnt/f/biodata/reference/vep_cache"
+
+[ -f "/home/jb-inf19/.ghcup/env" ] && . "/home/jb-inf19/.ghcup/env" # ghcup-env

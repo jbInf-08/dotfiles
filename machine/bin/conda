@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Shim: minimal `conda` compatibility over micromamba.
+# `conda env list` / `conda activate` etc. map onto micromamba equivalents.
+exec /home/jb-inf19/bin/micromamba "$@"

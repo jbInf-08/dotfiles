@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""pip-gutted-scan — find pip packages that conda has silently broken.
+
+In an environment that mixes conda and pip, a conda transaction can delete
+files a pip package needs; neither tool reports it, the package just fails at
+import. This reads each pip-installed package's RECORD and checks that the
+.py/.so files it lists still exist. It imports nothing, so it cannot hang.
+
+    pip-gutted-scan                 # every env under ~/micromamba/envs
+    pip-gutted-scan bioinfo aiml    # just these envs
+    pip-gutted-scan -q              # print only damaged envs
+
+Exit status 1 if any env is damaged. Repair a gutted package with
+    pip install --force-reinstall --no-deps <name>==<version>
+and delete an orphan *.dist-info folder (no METADATA) first if pip refuses.
+"""
+import glob
+import os
+import sys
+
+ROOT = os.path.expanduser(os.environ.get("MAMBA_ENVS", "~/micromamba/envs"))
+
+
+def scan(env_dir):
+    sps = glob.glob(os.path.join(env_dir, "lib", "python3*", "site-packages"))
+    if not sps:
+        return None
+    sp = sps[0]
+    pip_owned, bad, orphans = 0, [], []
+    for di in glob.glob(os.path.join(sp, "*.dist-info")):
+        name = os.path.basename(di)[: -len(".dist-info")]
+        if not os.path.exists(os.path.join(di, "METADATA")):
+            orphans.append(name)
+            continue
+        inst = os.path.join(di, "INSTALLER")
+        try:
+            if open(inst).read().strip() != "pip":
+                continue
+        except OSError:
+            continue
+        pip_owned += 1
+        rec = os.path.join(di, "RECORD")
+        if not os.path.exists(rec):
+            continue
+        code = []
+        for line in open(rec, encoding="utf-8", errors="ignore"):
+            path = line.split(",")[0]
+            if path.endswith((".py", ".so")) and ".dist-info/" not in path:
+                code.append(path)
+        if not code:
+            continue
+        missing = sum(not os.path.exists(os.path.normpath(os.path.join(sp, f))) for f in code)
+        if missing > len(code) // 2:
+            bad.append(f"{name} ({missing}/{len(code)} code files missing)")
+    return pip_owned, bad, orphans
+
+
+def main(argv):
+    quiet = "-q" in argv
+    names = [a for a in argv if not a.startswith("-")] or sorted(os.listdir(ROOT))
+    damaged = 0
+    for env in names:
+        res = scan(os.path.join(ROOT, env))
+        if res is None:
+            continue
+        pip_owned, bad, orphans = res
+        flag = "DAMAGED" if (bad or orphans) else "ok"
+        damaged += flag == "DAMAGED"
+        if quiet and flag == "ok":
+            continue
+        line = f"{flag:8s} {env:22s} pip-owned={pip_owned:4d}"
+        if bad:
+            line += "  gutted: " + ", ".join(bad)
+        if orphans:
+            line += "  orphan dist-info: " + ", ".join(orphans)
+        print(line)
+    if quiet and not damaged:
+        print("all environments ok")
+    return 1 if damaged else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

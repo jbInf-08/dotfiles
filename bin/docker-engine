@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Switch between Docker Desktop and the native WSL2 Docker Engine.
+#
+#   docker-engine desktop   use Docker Desktop      (context: default, its WSL socket)
+#   docker-engine native    use the native engine   (context: wsl-native, starts dockerd)
+#   docker-engine status    show which is active and what each holds
+#   docker-engine stop      stop the native daemon (Desktop is unaffected)
+#
+# The two never share a socket:
+#   Docker Desktop -> /var/run/docker.sock
+#   Native engine  -> /var/run/docker-native.sock
+#
+# Images are NOT shared between them — each daemon has its own store.
+set -uo pipefail
+
+NATIVE_SOCK=/var/run/docker-native.sock
+
+# NB: from inside WSL, Docker Desktop is NOT reached through the 'desktop-linux'
+# context — that endpoint is a Windows named pipe (npipe:////./pipe/...) which is
+# unreachable from Linux. Desktop's WSL integration exposes it on the ordinary
+# unix socket instead, i.e. the 'default' context. The desktop-linux context is
+# for the Windows-side CLI.
+DESKTOP_CTX=default
+
+die () { echo "docker-engine: $*" >&2; exit 1; }
+
+native_running () { [ -S "$NATIVE_SOCK" ] && docker --context wsl-native info >/dev/null 2>&1; }
+desktop_running () { docker --context "$DESKTOP_CTX" info >/dev/null 2>&1; }
+
+case "${1:-status}" in
+
+  desktop)
+      docker context use "$DESKTOP_CTX" >/dev/null \
+          || die "could not select the '$DESKTOP_CTX' context"
+      if desktop_running; then
+          echo "Now using Docker Desktop."
+          docker version --format '  server {{.Server.Version}}' 2>/dev/null
+      else
+          echo "Switched to Docker Desktop, but its daemon is not responding."
+          echo "  Start Docker Desktop from Windows, then re-run: docker-engine status"
+      fi
+      ;;
+
+  native)
+      docker context inspect wsl-native >/dev/null 2>&1 \
+          || die "no 'wsl-native' context — run ~/dotfiles/install/ubuntu/06-native-docker-engine.sh first"
+      if ! native_running; then
+          echo "Starting the native daemon..."
+          sudo systemctl start docker || die "could not start docker.service"
+          for _ in $(seq 1 20); do native_running && break; sleep 1; done
+      fi
+      docker context use wsl-native >/dev/null
+      if native_running; then
+          echo "Now using the native WSL2 engine."
+          docker version --format '  server {{.Server.Version}}' 2>/dev/null
+      else
+          echo "Switched context, but the native daemon is not responding."
+          echo "  Check: sudo systemctl status docker  /  sudo journalctl -u docker -n 40"
+      fi
+      ;;
+
+  stop)
+      sudo systemctl stop docker && echo "Native daemon stopped (Docker Desktop unaffected)."
+      ;;
+
+  status)
+      cur=$(docker context show 2>/dev/null || echo "?")
+      echo "active context: $cur"
+      echo
+      printf '  %-16s %-12s %s\n' ENGINE STATE IMAGES
+      if desktop_running; then
+          n=$(docker --context "$DESKTOP_CTX" images -q 2>/dev/null | wc -l)
+          printf '  %-16s %-12s %s\n' "Docker Desktop" running "$n"
+      else
+          printf '  %-16s %-12s %s\n' "Docker Desktop" "not running" "-"
+      fi
+      if native_running; then
+          n=$(docker --context wsl-native images -q 2>/dev/null | wc -l)
+          printf '  %-16s %-12s %s\n' "WSL native" running "$n"
+      elif docker context inspect wsl-native >/dev/null 2>&1; then
+          printf '  %-16s %-12s %s\n' "WSL native" stopped "-"
+      else
+          printf '  %-16s %-12s %s\n' "WSL native" "not installed" "-"
+      fi
+      echo
+      echo "  switch with: docker-engine desktop | native"
+      ;;
+
+  *)
+      echo "usage: docker-engine {desktop|native|status|stop}" >&2
+      exit 1
+      ;;
+esac

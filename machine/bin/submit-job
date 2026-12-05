@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Submit a background job to a compute node
+# Usage: submit-job <node> "<command>"
+# Example: submit-job compute1 "bwa mem ref.fa reads.fq > out.sam"
+# Part of bioinformatics-cluster-setup
+
+NODE="${1:-}"
+shift || true
+CMD="$*"
+
+if [[ -z "$NODE" || -z "$CMD" ]]; then
+    echo "Usage: submit-job <node> \"<command>\""
+    echo "Example: submit-job compute1 \"bwa mem ref.fa reads.fq > out.sam\""
+    exit 1
+fi
+
+LOGDIR="/mnt/biodata/projects/logs"
+LOGFILE="$LOGDIR/job-$(date +%Y%m%d-%H%M%S)-${NODE}.log"
+
+ssh "$NODE" "mkdir -p $LOGDIR"
+echo "Submitting to $NODE: $CMD"
+echo "Log: $LOGFILE"
+ssh "$NODE" "cd /mnt/biodata/projects && nohup bash -c '$CMD' > $LOGFILE 2>&1 &"
+echo "Job submitted. Monitor with: cluster-status"

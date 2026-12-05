@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Quick status overview of all cluster nodes
+# Usage: cluster-status
+# Part of bioinformatics-cluster-setup
+# EDIT the NODES array to match your cluster
+
+NODES=(steam compute1 compute2)
+
+echo "=== CLUSTER STATUS ==="
+for node in "${NODES[@]}"; do
+    echo ""
+    echo "[$node]"
+    ssh "$node" "
+        echo 'CPU:  '\$(top -bn1 | grep 'Cpu(s)' | awk '{print \$2}' | cut -d'%' -f1)'%'
+        echo 'RAM:  '\$(free -h | awk '/^Mem:/ {print \$3 \" / \" \$2}')
+        echo 'Load: '\$(uptime | awk -F'load average:' '{print \$2}')
+        echo 'Jobs:'
+        ps aux | grep -E 'bwa|samtools|spades|blast|python|snakemake|nextflow|STAR' | grep -v grep | awk '{print \"  \" \$11}' | head -5
+    " 2>/dev/null || echo "  UNREACHABLE"
+done

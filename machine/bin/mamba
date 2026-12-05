@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Shim: repo scripts call `mamba`; this machine uses micromamba.
+exec /home/jb-inf19/bin/micromamba "$@"

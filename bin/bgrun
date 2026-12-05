@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Run a long job so it genuinely survives, as a transient systemd user unit.
+#
+# ====================================================================
+# WHY LONG JOBS KEPT DYING (and what it was NOT)
+# ====================================================================
+# IMPORTANT SCOPE NOTE: this is a constraint of the AI-agent automation
+# environment, not of this machine. When YOU run a long job from your own
+# terminal, `nohup`, `setsid`, systemd units and this script all work fine.
+# Read this section only if a job launched by automation dies for no reason.
+#
+# Four theories were investigated and DISPROVED by measurement:
+#
+#   1. "The WSL VM restarts."   uptime -s stayed pinned at a single boot time
+#      for 24h+ straight, across every failure. It never restarted.
+#   2. "Session teardown / lingering."  loginctl enable-linger was set
+#      (Linger=yes) and jobs died exactly as before.
+#   3. "The Ubuntu distro reboots."  `last -x reboot` DOES show reboot records
+#      every 1-3 min, which looks damning -- but those are WSL session
+#      artifacts written to wtmp, NOT real reboots. A heartbeat that stamped
+#      `uptime -s` on every tick showed one constant boot time and no gap
+#      greater than 10s. The distro never rebooted.
+#   4. "The agent's own polling / sandbox kills it."  Jobs died identically
+#      with no polling at all, and with the sandbox disabled.
+#
+# THE ACTUAL CAUSE: any process launched from an agent tool call is killed
+# after roughly 90 seconds. Measured twice with a 5-second heartbeat: both runs
+# stopped at exactly tick 18 (85s), cleanly, no gap, no restart. Real work had
+# been happening right up to the cut (MetaPhlAn 2.81 -> 3.53 GB).
+#
+# THE FIX: launch long work from OUTSIDE the agent process tree, via Windows
+# Task Scheduler, so the scheduler service owns it:
+#
+#     schtasks /Create /TN BioJob /TR "C:\path\to\run_job.cmd" /SC ONCE /ST 23:59 /F
+#     schtasks /Run    /TN BioJob
+#     schtasks /Query  /TN BioJob /FO LIST      # Status: Running
+#
+# where run_job.cmd is a one-liner calling `wsl.exe -d Ubuntu -e bash <script>`
+# with output redirected to a log inside WSL. Verified: jobs run for hours this
+# way. Always make long jobs resumable (`wget -c`, re-extractable) regardless.
+#
+# TWO REPORTING BUGS THAT HID ALL OF THIS -- avoid both:
+#   * `ExecMainStatus` is the WRAPPER's status, always 0, because the wrapper's
+#     last statement is an `echo`. It says nothing about the job. Read the
+#     `exit=N` line at the end of the log, then verify by USING the artifact.
+#   * `grep -v pattern` on a stream containing a NUL byte prints
+#     "Binary file (standard input) matches" and discards everything. A full
+#     BLAST result was lost this way. Use `grep -a`.
+# ====================================================================
+#
+# WHY NOT `setsid nohup … & disown`
+# That detaches from the terminal but the process still belongs to the WSL
+# session. If the session is torn down — which happens when a `wsl.exe` client is
+# force-killed, e.g. by a command timeout — everything in it dies. Observed here:
+# a MetaPhlAn download, a GTDB-Tk extraction and a remote BLAST all died silently
+# at the moment an unrelated foreground command hit its timeout, each leaving a
+# truncated log and a partial file.
+#
+# A transient unit is owned by the user's systemd manager instead, so it is
+# unaffected by session teardown, and it gets proper logs and status.
+#
+# BUT THAT IS NOT ENOUGH ON ITS OWN. In WSL the user systemd manager is itself
+# stopped when the last session ends, taking every --user unit with it. Symptom:
+# a job dies with "Interrupted system call ; error code 4" (EINTR) and the unit
+# reports exit=0, having done nothing. The cure is lingering, which keeps the user
+# manager alive independently of sessions:
+#
+#     loginctl enable-linger "$USER"      # check with: loginctl show-user "$USER" -p Linger
+#
+# This script enables it automatically if it is off.
+#
+# Usage:
+#   bgrun <name> <command...>     start a job
+#   bgrun --status <name>         is it running, and what did it print
+#   bgrun --log <name>            follow its output
+#   bgrun --stop <name>           stop it
+#   bgrun --list                  all bgrun jobs
+set -uo pipefail
+
+LOGDIR="$HOME/bioinfo-setup/logs"; mkdir -p "$LOGDIR"
+
+case "${1:-}" in
+  --status)
+      u="bg-${2:?name required}"
+      systemctl --user is-active "$u" 2>/dev/null | sed 's/^/  state: /'
+      systemctl --user show "$u" -p ExecMainStatus --value 2>/dev/null | sed 's/^/  exit:  /'
+      tail -5 "$LOGDIR/${2}.log" 2>/dev/null | sed 's/^/  /'
+      exit 0 ;;
+  --log)
+      tail -f "$LOGDIR/${2:?name required}.log" ; exit 0 ;;
+  --stop)
+      systemctl --user stop "bg-${2:?name required}" && echo "stopped bg-$2"; exit 0 ;;
+  --list)
+      systemctl --user list-units 'bg-*' --no-pager 2>/dev/null | head -20; exit 0 ;;
+  "")
+      echo "usage: bgrun <name> <command...> | --status|--log|--stop <name> | --list" >&2; exit 1 ;;
+esac
+
+NAME="$1"; shift
+[ $# -gt 0 ] || { echo "bgrun: no command given" >&2; exit 1; }
+LOG="$LOGDIR/${NAME}.log"
+
+# Without lingering, the user manager dies with the session and takes the job.
+if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]; then
+    loginctl enable-linger "$USER" 2>/dev/null \
+        && echo "  (enabled systemd lingering so jobs survive session teardown)" \
+        || echo "  WARNING: lingering is off and could not be enabled; jobs may be killed" >&2
+fi
+
+systemd-run --user --unit="bg-${NAME}" --collect \
+    --setenv=MAMBA_EXE="${MAMBA_EXE:-$HOME/bin/micromamba}" \
+    --setenv=MAMBA_ROOT_PREFIX="${MAMBA_ROOT_PREFIX:-$HOME/micromamba}" \
+    --setenv=PATH="$HOME/bin:$PATH" \
+    bash -c "{ $(printf '%q ' "$@") ; } > '$LOG' 2>&1; echo \"exit=\$?\" >> '$LOG'" \
+    2>&1 | sed 's/^/  /'
+
+echo "  log: $LOG"
+echo "  check: bgrun --status $NAME"

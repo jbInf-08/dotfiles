@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# End-to-end validation of the core alignment + variant-calling toolchain.
+#
+# WHY: `verify-install` only checks that a tool is on PATH. It cannot catch a tool
+# that is present but broken — which is exactly how the two worst failures in the
+# 2026-08-07 pass presented (a silent samtools downgrade to 0.1.19, and a numpy/
+# pandas ABI break). This runs the real exercise F.1 pipeline against a known
+# answer, so a wrong tool version fails loudly.
+#
+# HOW: simulates 60x paired-end reads from the E. coli reference with N SNVs
+# planted at recorded positions, then runs
+#   fastp -> bwa mem -> samtools sort -> mosdepth -> bcftools mpileup/call/filter
+# and compares called positions against truth.
+#
+# Usage:  smoke-test-f1 [reference.fna] [workdir]
+# Expect: 100% mapping, ~60x depth, all planted SNVs recovered, 0 false positives.
+# Runtime: about a minute. Run it after any change to the bioinfo environment.
+set -uo pipefail
+
+REF="${1:-$HOME/biodata/reference/ecoli/ecoli.fna}"
+WORK="${2:-$HOME/biodata/projects/smoke-f1}"
+NSNV=40
+COV=60
+
+command -v bwa       >/dev/null || { echo "bwa not on PATH — activate the bioinfo env"; exit 1; }
+command -v samtools  >/dev/null || { echo "samtools not on PATH"; exit 1; }
+[ -f "$REF" ]     || { echo "reference not found: $REF"; exit 1; }
+[ -f "$REF.bwt" ] || { echo "reference not bwa-indexed: run  bwa index $REF"; exit 1; }
+
+# Fail fast on the exact regression that motivated this script.
+if ! samtools --version >/dev/null 2>&1; then
+    echo "FATAL: 'samtools --version' failed. You are probably on samtools 0.1.x —"
+    echo "       something (usually prokka -> perl-bio-samtools) downgraded it."
+    echo "       See CHANGELOG.md, 2026-08-07."
+    exit 1
+fi
+# NB: `bcftools mpileup --help` exits 1 even on current builds, so test for the
+# subcommand's presence in the command list rather than on an exit status.
+# Capture into a variable rather than piping — bare `bcftools` also exits 1, and
+# under `set -o pipefail` that would fail the test regardless of what grep found.
+_bcf_cmds=$(bcftools 2>&1 || true)
+if ! grep -q mpileup <<<"$_bcf_cmds"; then
+    echo "FATAL: 'bcftools mpileup' not available — bcftools is pre-1.0."
+    echo "       Usually caused by samtools 0.1.19 shadowing the modern binary."
+    exit 1
+fi
+
+rm -rf "$WORK"; mkdir -p "$WORK"; cd "$WORK" || exit 1
+
+echo "=== simulating ${COV}x paired-end reads with $NSNV planted SNVs ==="
+python - "$REF" "$NSNV" "$COV" <<'PY'
+import random, sys, gzip
+random.seed(7)
+ref_path, nsnv, cov = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+seq = []
+with open(ref_path) as fh:
+    for line in fh:
+        if not line.startswith('>'):
+            seq.append(line.strip())
+g = list(''.join(seq))
+comp = {'A':'C','C':'G','G':'T','T':'A'}
+sites = sorted(random.sample(range(len(g)//10, len(g)*9//10), nsnv))
+truth = []
+for p in sites:
+    b = g[p].upper()
+    if b not in comp:
+        continue
+    g[p] = comp[b]
+    truth.append((p+1, b, comp[b]))          # 1-based, VCF convention
+mut = ''.join(g)
+with open('truth.tsv','w') as fh:
+    for pos, r, a in truth:
+        fh.write(f"{pos}\t{r}\t{a}\n")
+print(f"  planted {len(truth)} SNVs")
+
+L, ins = 150, 350
+n = len(mut) * cov // (2 * L)
+rc = lambda s: s[::-1].translate(str.maketrans('ACGTN','TGCAN'))
+q = 'I' * L
+with gzip.open('reads_1.fastq.gz','wt') as f1, gzip.open('reads_2.fastq.gz','wt') as f2:
+    for i in range(n):
+        s = random.randint(0, len(mut)-ins-1)
+        f1.write(f"@rd{i}/1\n{mut[s:s+L]}\n+\n{q}\n")
+        f2.write(f"@rd{i}/2\n{rc(mut[s+ins-L:s+ins])}\n+\n{q}\n")
+print(f"  wrote {n:,} read pairs")
+PY
+
+echo "=== fastp ==="
+fastp -i reads_1.fastq.gz -I reads_2.fastq.gz -o t_1.fq.gz -O t_2.fq.gz \
+      --json fastp.json --html fastp.html 2>/dev/null
+echo "=== bwa mem | samtools sort ==="
+bwa mem -t "$(nproc)" "$REF" t_1.fq.gz t_2.fq.gz 2>bwa.err | samtools sort -@4 -o aln.bam -
+samtools index aln.bam
+echo "=== flagstat ==="
+samtools flagstat aln.bam | grep -E "in total|mapped \(" | sed 's/^/  /'
+echo "=== mosdepth ==="
+mosdepth -n -t 4 cov aln.bam 2>/dev/null && awk '$1=="total"{print "  mean depth: "$4"x"}' cov.mosdepth.summary.txt
+echo "=== bcftools ==="
+bcftools mpileup -f "$REF" aln.bam -Ou 2>/dev/null | bcftools call -mv -Oz -o raw.vcf.gz 2>/dev/null
+bcftools index -f raw.vcf.gz
+bcftools filter -e 'QUAL<20 || DP<10' raw.vcf.gz -Oz -o filt.vcf.gz 2>/dev/null
+bcftools index -f filt.vcf.gz
+
+bcftools query -f '%POS\n' -i 'TYPE="snp"' filt.vcf.gz 2>/dev/null | sort -n > called.pos
+cut -f1 truth.tsv | sort -n > truth.pos
+planted=$(wc -l < truth.pos); called=$(wc -l < called.pos)
+matched=$(comm -12 truth.pos called.pos | wc -l)
+fp=$(comm -13 truth.pos called.pos | wc -l)
+missed=$(comm -23 truth.pos called.pos | wc -l)
+
+echo
+echo "==================== RESULT ===================="
+printf "  planted %s | called %s | matched %s | FP %s | missed %s\n" \
+       "$planted" "$called" "$matched" "$fp" "$missed"
+if [ "$matched" -eq "$planted" ] && [ "$fp" -eq 0 ]; then
+    echo "  PASS — toolchain is working end to end."; exit 0
+else
+    echo "  FAIL — investigate before trusting this environment."; exit 1
+fi

@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Fix Docker Desktop's "An unexpected error occurred ... remove <socket>: The file
+# cannot be accessed by the system" crash loop.
+#
+# WHAT GOES WRONG
+# Docker Desktop leaves AF_UNIX socket files behind in %LOCALAPPDATA%. On Windows
+# these are reparse points, and once orphaned NOTHING on the Windows side can
+# remove them — Remove-Item, File.Delete, fsutil reparsepoint delete, native
+# DeleteFileW/RemoveDirectoryW/MoveFileExW, and the \\?\ extended-path forms all
+# fail with error 1920 (ERROR_CANT_ACCESS_FILE). Rebooting does not help either:
+# reparse points are persistent on-disk entries, so a reboot releases locks but
+# deletes nothing.
+#
+# WHY THIS WORKS
+# Through WSL's drvfs the same entries appear as ordinary zero-byte files, and a
+# plain `rm` removes them. Docker then recreates them cleanly on next start.
+#
+# DO NOT use Docker Desktop's "Reset to factory defaults" for this — it destroys
+# the Docker data disk (images, containers, volumes) and cannot delete these
+# entries either, so it does not even fix the problem.
+#
+# Usage:
+#   1. Quit Docker Desktop first  ("Docker Desktop.exe" -Quit, or the Quit button).
+#      Do NOT force-kill it — that is what orphans the sockets in the first place.
+#   2. docker-unstick
+#   3. Start Docker Desktop.
+set -uo pipefail
+
+# Resolve the Windows user directory. `cmd.exe /c echo %USERNAME%` is unreliable
+# from WSL (it can emit shell banner text), so verify the path and fall back to
+# scanning for the profile that actually has a Docker directory.
+LOCAL=""
+if [ -n "${WINUSER:-}" ] && [ -d "/mnt/c/Users/$WINUSER/AppData/Local" ]; then
+    LOCAL="/mnt/c/Users/$WINUSER/AppData/Local"
+else
+    cand=$(powershell.exe -NoProfile -Command '$env:USERNAME' 2>/dev/null | tr -d '\r\n')
+    if [ -n "$cand" ] && [ -d "/mnt/c/Users/$cand/AppData/Local" ]; then
+        WINUSER="$cand"; LOCAL="/mnt/c/Users/$cand/AppData/Local"
+    else
+        for d in /mnt/c/Users/*/AppData/Local/Docker; do
+            [ -d "$d" ] || continue
+            LOCAL="${d%/Docker}"
+            WINUSER=$(echo "$LOCAL" | cut -d/ -f4)
+            break
+        done
+    fi
+fi
+
+if [ -z "$LOCAL" ] || [ ! -d "$LOCAL" ]; then
+    echo "Could not locate the Windows AppData\\Local directory." >&2
+    echo "Set WINUSER=<your windows username> and retry." >&2
+    exit 1
+fi
+
+echo "Windows user: $WINUSER"
+echo "AppData\\Local: $LOCAL"
+
+if docker info >/dev/null 2>&1; then
+    echo "WARNING: the Docker daemon is still responding. Quit Docker Desktop first," >&2
+    echo "         otherwise it will just recreate these while we delete them." >&2
+    exit 1
+fi
+
+TARGETS=(
+    "$LOCAL/Docker/run"
+    "$LOCAL/docker-secrets-engine"
+)
+
+removed=0
+for t in "${TARGETS[@]}"; do
+    if [ -e "$t" ]; then
+        rm -rf "$t" 2>/dev/null
+        if [ -e "$t" ]; then
+            echo "  FAILED to remove: $t"
+        else
+            echo "  removed: $t"
+            removed=$((removed + 1))
+        fi
+    else
+        echo "  already absent: $t"
+    fi
+done
+
+# Any leftovers from previous rename-based attempts
+for d in "$LOCAL"/Docker/run.stale.* "$LOCAL"/docker-secrets-engine.stale.*; do
+    [ -e "$d" ] || continue
+    rm -rf "$d" 2>/dev/null && echo "  cleaned stale: $(basename "$d")"
+done
+
+echo
+echo "Removed $removed live socket director$([ "$removed" = 1 ] && echo y || echo ies)."
+echo "Now start Docker Desktop; it will recreate them cleanly."

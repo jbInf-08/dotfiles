@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# Verify the toolchain across ALL conda environments.
+#
+# The original version of this script checked one flat list of tools with
+# `command -v` inside whichever environment happened to be active. That made
+# sense when a single `bioinfo` environment held everything, but the toolchain is
+# now split across ~26 environments. Run inside `bioinfo` it reported macs2,
+# bismark, deeptools and metaphlan as missing — they were installed and working,
+# just in `epigenomics` and `metagenomics`. Worse, it never looked at the other
+# environments at all, so it gave false alarms and false confidence at once.
+#
+# This version knows which environment each tool belongs to and checks it there.
+#
+# Usage:
+#   verify-install              check everything
+#   verify-install epigenomics  check one environment
+#   verify-install --quiet      totals only
+set -uo pipefail
+
+MAMBA="${MAMBA_EXE:-$HOME/bin/micromamba}"
+ROOT="${MAMBA_ROOT_PREFIX:-$HOME/micromamba}"
+ENVS="$ROOT/envs"
+
+ONLY="${1:-}"; QUIET=0
+[ "$ONLY" = "--quiet" ] && { QUIET=1; ONLY=""; }
+
+PASS=0; FAIL=0; MISSING=()
+
+# tool lists per environment -------------------------------------------------
+tools_for () {
+  case "$1" in
+    # NB: java and parallel are conda-provided here, not system packages, so they
+    # belong in this list rather than the system check. nextflow lives in ~/bin,
+    # which have_tool() also searches.
+    bioinfo)          echo "bwa bwa-mem2 minimap2 bowtie2 hisat2 STAR samtools bcftools bedtools tabix seqkit seqtk fastp fastqc multiqc trimmomatic picard sambamba mosdepth gatk freebayes vcftools spades.py megahit flye hifiasm quast.py busco bakta blastn diamond hmmsearch mafft muscle clustalo iqtree raxml-ng fasttree trimal snakemake nextflow nf-core parallel java igv fastq-dump fasterq-dump prefetch datasets" ;;
+    rnaseq)           echo "salmon kallisto STAR hisat2 samtools featureCounts" ;;
+    epigenomics)      echo "macs2 bismark deeptools bamCoverage MethylDackel cooler pairtools meme Genrich ChromHMM.sh findMotifsGenome.pl" ;;
+    metagenomics)     echo "kraken2 bracken kaiju metaphlan humann sourmash megahit prokka" ;;
+    # dRep is capitalised; eggnog-mapper's executable is emapper.py
+    metagenomics-mag) echo "metabat2 checkm2 gtdbtk dRep checkv emapper.py amrfinder" ;;
+    microbial)        echo "shovill unicycler pilon bakta mlst abricate staramr gubbins panaroo fastANI mash skani" ;;
+    cancer)           echo "gatk cnvkit.py arriba STAR-Fusion optitype arcasHLA msisensor2 sequenza-utils delly bwa-mem2 pyclone-vi" ;;
+    legacy-callers)   echo "configManta.py configureStrelkaSomaticWorkflow.py" ;;
+    popgen)           echo "plink plink2 regenie gemma gcta" ;;
+    popgen-struct)    echo "king admixture smartpca shapeit4 beagle" ;;
+    longread)         echo "minimap2 pbmm2 sniffles cuteSV svim whatshap NanoPlot chopper racon vg minigraph wfmash seqwish pggb" ;;
+    longread-polish)  echo "medaka_consensus nanopolish" ;;
+    phylo)            echo "iqtree raxml-ng fasttree mafft muscle trimal mb hyphy codeml treetime" ;;
+    proteomics)       echo "comet crux percolator philosopher msconvert" ;;
+    massspec)         echo "python" ;;
+    chemoinfo)        echo "obabel vina smina" ;;
+    structbio)        echo "pymol foldseek mmseqs mkdssp TMalign gmx" ;;
+    structpred)       echo "colabfold_batch mmseqs" ;;
+    immunorep)        echo "run-trust4 igblastn AssignGenes.py MaskPrimers.py" ;;
+    scextra)          echo "alevin-fry kb salmon kallisto cellsnp-lite vireo" ;;
+    cellbender)       echo "cellbender" ;;
+    vep)              echo "vep" ;;
+    fseq2)            echo "fseq2" ;;
+    snippy)           echo "snippy snippy-core" ;;
+    pathology)        echo "python" ;;
+    radiomics)        echo "pyradiomics" ;;
+    sysbio)           echo "python" ;;
+    aiml)             echo "python" ;;
+    cli)              echo "bat fzf mlr ncdu btop" ;;
+    ds)               echo "duckdb quarto" ;;
+    spark)            echo "spark-submit pyspark java" ;;
+    rbuildlibs)       echo "pkg-config" ;;
+    *)                echo "" ;;
+  esac
+}
+
+# python imports worth asserting, per environment ----------------------------
+pymods_for () {
+  case "$1" in
+    bioinfo)     echo "numpy scipy pandas sklearn Bio pysam" ;;
+    rnaseq)      echo "scanpy anndata scvi scvelo squidpy" ;;
+    aiml)        echo "torch transformers esm xgboost" ;;
+    massspec)    echo "pyteomics pyopenms matchms" ;;
+    chemoinfo)   echo "rdkit" ;;
+    structbio)   echo "MDAnalysis openmm prody Bio" ;;
+    sysbio)      echo "cobra libsbml networkx gseapy" ;;
+    pathology)   echo "openslide tiatoolbox monai SimpleITK" ;;
+    radiomics)   echo "radiomics SimpleITK" ;;
+    scextra)     echo "pysam" ;;
+    cellbender)  echo "cellbender torch" ;;
+    ds)               echo "polars duckdb pyarrow altair great_expectations pandas" ;;
+    spark)            echo "pyspark glow" ;;
+    *)           echo "" ;;
+  esac
+}
+
+# A tool counts as present if it is in the environment's bin/ OR in ~/bin, which
+# holds standalone installs (nextflow, the cluster helpers) that are on PATH for
+# every environment.
+have_tool () {
+  local dir="$1" t="$2"
+  [ -x "$dir/bin/$t" ] && return 0
+  [ -x "$HOME/bin/$t" ] && return 0
+  return 1
+}
+
+check_env () {
+  local e="$1" dir="$ENVS/$1"
+  [ -d "$dir" ] || { printf '  %-18s ENV MISSING\n' "$e"; FAIL=$((FAIL+1)); MISSING+=("env:$e"); return; }
+  local ok=0 bad=0 badlist=""
+  for t in $(tools_for "$e"); do
+    if have_tool "$dir" "$t"; then ok=$((ok+1)); else bad=$((bad+1)); badlist="$badlist $t"; fi
+  done
+  for m in $(pymods_for "$e"); do
+    if "$dir/bin/python" -c "import $m" >/dev/null 2>&1; then ok=$((ok+1))
+    else bad=$((bad+1)); badlist="$badlist py:$m"; fi
+  done
+  PASS=$((PASS+ok)); FAIL=$((FAIL+bad))
+  [ -n "$badlist" ] && MISSING+=("$e:$badlist")
+  if [ "$QUIET" -eq 0 ]; then
+    if [ "$bad" -eq 0 ]; then printf '  %-18s %2d/%-2d  ok\n' "$e" "$ok" "$((ok+bad))"
+    else printf '  %-18s %2d/%-2d  missing:%s\n' "$e" "$ok" "$((ok+bad))" "$badlist"; fi
+  fi
+}
+
+echo "=== Toolchain verification: $(hostname) | $(date '+%F %H:%M') ==="
+
+if [ -n "$ONLY" ]; then
+  echo "--- environment: $ONLY ---"; check_env "$ONLY"
+else
+  echo "--- system ---"
+  # Only genuinely system-level tools here. java, parallel and nextflow are
+  # provided by conda / ~/bin and are checked per-environment instead — testing
+  # them here just produces false failures, since this loop runs outside any env.
+  for t in gcc g++ make cmake git curl wget tmux perl R; do
+    if command -v "$t" >/dev/null 2>&1; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); MISSING+=("system:$t"); fi
+  done
+  printf '  %-18s checked\n' "core utils"
+
+  # Docker: report which engine is active rather than just "is it on PATH"
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    printf '  %-18s %s (context: %s)\n' "docker" \
+      "$(docker info --format '{{.ServerVersion}}' 2>/dev/null)" \
+      "$(docker context show 2>/dev/null)"
+    PASS=$((PASS+1))
+  else
+    printf '  %-18s no daemon reachable\n' "docker"; FAIL=$((FAIL+1)); MISSING+=("system:docker-daemon")
+  fi
+
+  if nvidia-smi >/dev/null 2>&1; then
+    printf '  %-18s %s\n' "gpu" "$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)"
+    PASS=$((PASS+1))
+  else
+    printf '  %-18s none (fine on non-GPU nodes)\n' "gpu"
+  fi
+
+  echo "--- environments ---"
+  for d in "$ENVS"/*/; do check_env "$(basename "$d")"; done
+fi
+
+echo "======================================="
+echo "PASSED: $PASS | FAILED: $FAIL"
+if [ "$FAIL" -gt 0 ] && [ "$QUIET" -eq 0 ]; then
+  echo "Missing:"; printf '  %s\n' "${MISSING[@]}"
+fi
+[ "$FAIL" -eq 0 ]

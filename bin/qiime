@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# QIIME 2 wrapper — runs the official container as if `qiime` were installed.
+#
+# WHY A CONTAINER RATHER THAN AN ENVIRONMENT
+# QIIME 2's own pinned conda environment file for 2025.4 does not solve:
+#   deblur 1.1.1 requires sortmerna ==2.0, which conflicts with the rest of the
+#   pinned set. And 2025.4 is the LAST release for which they published a conda
+#   file at all — 2026.1 exists only as a container image. Upstream has moved to
+#   containers, so this follows them. See CHANGELOG.md.
+#
+# USAGE — behaves like the real command:
+#   qiime --help
+#   qiime tools import --type 'SampleData[SequencesWithQuality]' --input-path ...
+#   qiime dada2 denoise-paired --i-demultiplexed-seqs demux.qza ...
+#
+# The current directory is mounted into the container at the same path, so
+# relative paths work normally. $HOME/biodata is also mounted so reference data
+# under ~/biodata (and ~/biodata/reference-big -> /mnt/f) is reachable.
+#
+# Install: copy to ~/bin/qiime and chmod +x
+set -uo pipefail
+
+IMAGE="${QIIME2_IMAGE:-quay.io/qiime2/amplicon:2026.1}"
+
+if ! docker info >/dev/null 2>&1; then
+    echo "qiime: Docker is not running." >&2
+    echo "  Start Docker Desktop, and make sure WSL integration for this distro is on:" >&2
+    echo "  Settings -> Resources -> WSL Integration -> Ubuntu" >&2
+    exit 1
+fi
+
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    echo "qiime: image $IMAGE not present locally; pulling (this is large)..." >&2
+    docker pull "$IMAGE" || exit 1
+fi
+
+WORKDIR="$(pwd -P)"
+MOUNTS=(-v "$WORKDIR:$WORKDIR")
+# make the biodata tree available if it exists (follow the symlink to /mnt/f)
+[ -d "$HOME/biodata" ] && MOUNTS+=(-v "$HOME/biodata:$HOME/biodata")
+BIG=$(readlink -f "$HOME/biodata/reference-big" 2>/dev/null)
+[ -n "$BIG" ] && [ -d "$BIG" ] && MOUNTS+=(-v "$BIG:$BIG")
+
+# -it only when attached to a terminal, so this works in scripts and pipelines too
+TTY_FLAGS=()
+[ -t 0 ] && [ -t 1 ] && TTY_FLAGS=(-it)
+
+exec docker run --rm "${TTY_FLAGS[@]}" \
+    -u "$(id -u):$(id -g)" \
+    -e HOME=/tmp \
+    "${MOUNTS[@]}" \
+    -w "$WORKDIR" \
+    "$IMAGE" qiime "$@"

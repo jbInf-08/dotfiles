@@ -137,3 +137,14 @@ micromamba activate bioinfo
 export LC_ALL=C.UTF-8
 alias R="/usr/bin/R"
 alias Rscript="/usr/bin/Rscript"
+
+# Personal tools: ~/bin (this repo's bin/) and ~/.local/bin (kubectl, kind, ...)
+export PATH="$HOME/.local/bin:$HOME/bin:$PATH"
+
+# Nextflow needs Java 17+; give the launcher the bioinfo environment's JDK
+# without activating it.
+export NXF_JAVA_HOME="$HOME/micromamba/envs/bioinfo"
+
+# Machine-specific settings (data paths, host tools) live outside the repo.
+# shellcheck source=/dev/null
+[ -f "$HOME/.bashrc.local" ] && . "$HOME/.bashrc.local"

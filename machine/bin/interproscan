@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# InterProScan needs a JDK 11+ on PATH. Supply it from the proteomics env without
+# touching either the conda prefix or the InterProScan tree.
+export JAVA_HOME="/home/jb-inf19/micromamba/envs/proteomics"
+export PATH="$JAVA_HOME/bin:$PATH"
+exec "/mnt/f/biodata/reference/interpro/interproscan-5.75-106.0/interproscan.sh" "$@"

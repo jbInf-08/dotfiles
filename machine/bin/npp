@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Open file(s) in Notepad++ from WSL.   usage: npp NOTES.md
+NPP="/mnt/d/Program Files/Notepad++/notepad++.exe"
+[ -x "$NPP" ] || { echo "Notepad++ not found at $NPP"; exit 1; }
+args=()
+for a in "$@"; do
+    if [ -e "$a" ]; then args+=("$(wslpath -w "$a")"); else args+=("$a"); fi
+done
+"$NPP" "${args[@]}" >/dev/null 2>&1 &

@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# notes -- find, list, and open every note/doc written for this setup.
+#
+# Notes live in two places:
+#   ~/projects/                      analysis notebooks and cheat sheets
+#   /mnt/d/.../bioinformatics-cluster-setup/   the setup repo (CHANGELOG, docs/)
+# This gathers both so you never have to remember which is where.
+#
+# Usage:
+#   notes              interactive picker (arrow keys / type to filter), opens in VS Code
+#   notes -l           just list them, newest first
+#   notes braf         open the first note matching "braf"
+#   notes -n braf      ...open it in Notepad++ instead of VS Code
+#   notes -c braf      ...print it in the terminal with syntax highlighting
+set -uo pipefail
+
+REPO="/mnt/d/OffloadFromC/jvboy_Downloads/files/bioinformatics-cluster-setup"
+PROJ="$HOME/projects"
+VIEWER="code"
+
+# Collect candidate files, newest first. -print0/-d '' handles spaces in paths.
+collect() {
+    { find "$PROJ" -maxdepth 3 -name '*.md' -type f 2>/dev/null
+      find "$REPO" -maxdepth 2 -name '*.md' -type f 2>/dev/null
+    } | while IFS= read -r f; do
+        printf '%s\t%s\n' "$(stat -c %Y "$f" 2>/dev/null || echo 0)" "$f"
+      done | sort -rn | cut -f2-
+}
+
+# Pretty label: modified date, size, and a short path
+label() {
+    local f="$1" short
+    case "$f" in
+        "$PROJ"/*) short="~/projects/${f#$PROJ/}" ;;
+        "$REPO"/*) short="repo/${f#$REPO/}" ;;
+        *)         short="$f" ;;
+    esac
+    printf '%s  %6sK  %s\n' \
+        "$(date -d "@$(stat -c %Y "$f")" '+%m-%d %H:%M')" \
+        "$(( ($(stat -c %s "$f") + 1023) / 1024 ))" \
+        "$short"
+}
+
+MODE="pick"; QUERY=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -l|--list) MODE="list" ;;
+        -n|--npp)  VIEWER="npp" ;;
+        -c|--cat)  VIEWER="cat" ;;
+        -h|--help) sed -n '2,14p' "$0" | sed 's/^# \?//'; exit 0 ;;
+        *)         QUERY="$1" ;;
+    esac
+    shift
+done
+
+mapfile -t FILES < <(collect)
+if [ "${#FILES[@]}" -eq 0 ]; then
+    echo "No notes found in $PROJ or $REPO"; exit 1
+fi
+
+# --- list mode -------------------------------------------------------------
+if [ "$MODE" = "list" ]; then
+    printf '  %-13s %7s  %s\n' "MODIFIED" "SIZE" "FILE"
+    for f in "${FILES[@]}"; do printf '  %s\n' "$(label "$f")"; done
+    exit 0
+fi
+
+# --- direct match ----------------------------------------------------------
+TARGET=""
+if [ -n "$QUERY" ]; then
+    for f in "${FILES[@]}"; do
+        case "${f,,}" in *"${QUERY,,}"*) TARGET="$f"; break ;; esac
+    done
+    [ -z "$TARGET" ] && { echo "No note matching '$QUERY'. Try: notes -l"; exit 1; }
+fi
+
+# --- interactive picker ----------------------------------------------------
+if [ -z "$TARGET" ]; then
+    if command -v fzf >/dev/null 2>&1; then
+        # Show the pretty label, but carry the real path in a hidden last field.
+        TARGET=$(for f in "${FILES[@]}"; do printf '%s\t%s\n' "$(label "$f")" "$f"; done \
+            | fzf --with-nth=1 --delimiter='\t' \
+                  --prompt='note> ' --height=60% --reverse \
+                  --header='Enter to open in VS Code   Esc to cancel' \
+                  --preview 'head -60 {2}' --preview-window=right:55%:wrap \
+            | cut -f2)
+        [ -z "$TARGET" ] && { echo "cancelled"; exit 0; }
+    else
+        echo "Pick a note:"
+        i=1; for f in "${FILES[@]}"; do printf '  %2d) %s\n' "$i" "$(label "$f")"; i=$((i+1)); done
+        printf 'number> '; read -r n
+        TARGET="${FILES[$((n-1))]:-}"
+        [ -z "$TARGET" ] && { echo "invalid choice"; exit 1; }
+    fi
+fi
+
+# --- open ------------------------------------------------------------------
+echo "opening: $TARGET"
+case "$VIEWER" in
+    cat) if command -v bat >/dev/null 2>&1; then bat --style=plain --paging=always "$TARGET"
+         else less "$TARGET"; fi ;;
+    npp) if command -v npp >/dev/null 2>&1; then npp "$TARGET"
+         else echo "npp shim not found"; exit 1; fi ;;
+    *)   code "$TARGET" 2>/dev/null \
+         || { echo "VS Code not on PATH; printing instead"; less "$TARGET"; } ;;
+esac
