@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# note-check-python NOTE.md WORKDIR — run a note's ```python blocks in order, in one namespace,
-# inside WORKDIR, and diff each block's output against the ```text block that follows it.
-# Run it with the interpreter of the environment the note names, e.g.
-#   ~/micromamba/envs/ds/bin/python ~/bin/note-check-python "NOTE.md" /tmp/notecheck
-# Executes the note's code: only use on notes you trust (your own vault).
+# note-check-python NOTE.md WORKDIR: run a note's python blocks in order, in one namespace, inside WORKDIR,
+# and diff each block's output against the text block that follows it. Use the interpreter of the
+# environment the note names, e.g.  ~/micromamba/envs/ds/bin/python ~/bin/note-check-python NOTE.md /tmp/nc
+# It executes the note's code: only use it on notes you trust (your own vault).
+"""Run a vault page's ```python blocks in order in one namespace and compare
 each block's stdout with the ```text block that immediately follows it.
 
 usage: python run_page_blocks.py PAGE.md WORKDIR

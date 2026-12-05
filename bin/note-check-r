@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-# note-check-r NOTE.md WORKDIR — run a note's ```r blocks in order in one Rscript session inside
-# WORKDIR and diff each block's printed output against the ```text block that follows it.
-# Run R before Python when a note's Python reads files its R writes (and share WORKDIR).
+# note-check-r NOTE.md WORKDIR: run a note's r blocks in order in one Rscript session inside WORKDIR and
+# diff each block's printed output against the text block that follows it. When a note's Python reads
+# files its R writes, run this first with the same WORKDIR.
+"""Run a vault page's ```r blocks in order in one Rscript session and compare
 each block's printed output with the ```text block immediately after it.
 
 usage: python run_page_r.py PAGE.md WORKDIR
