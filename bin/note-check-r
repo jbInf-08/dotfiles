@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# note-check-r NOTE.md WORKDIR — run a note's ```r blocks in order in one Rscript session inside
+# WORKDIR and diff each block's printed output against the ```text block that follows it.
+# Run R before Python when a note's Python reads files its R writes (and share WORKDIR).
+each block's printed output with the ```text block immediately after it.
+
+usage: python run_page_r.py PAGE.md WORKDIR
+"""
+import difflib
+import os
+import re
+import subprocess
+import sys
+
+page, workdir = sys.argv[1], sys.argv[2]
+src = open(page, encoding="utf-8").read()
+fence = re.compile(r"^```([\w+-]*)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
+blocks = [(m.group(1).lower(), m.group(2), m.start(), m.end()) for m in fence.finditer(src)]
+os.makedirs(workdir, exist_ok=True)
+rblocks = []
+for i, (lang, body, start, end) in enumerate(blocks):
+    if lang != "r":
+        continue
+    expected = None
+    if i + 1 < len(blocks) and blocks[i + 1][0] in ("text", "") and src[end:blocks[i + 1][2]].strip() == "":
+        expected = blocks[i + 1][1]
+    rblocks.append((src.count("\n", 0, start) + 1, body, expected))
+if not rblocks:
+    print("  R: no blocks")
+    sys.exit(0)
+files = []
+for k, (line, body, _) in enumerate(rblocks):
+    f = os.path.join(workdir, f"_rblock_{k:02d}.R")
+    open(f, "w", encoding="utf-8").write(body)
+    files.append(f)
+driver = os.path.join(workdir, "_rdriver.R")
+with open(driver, "w", encoding="utf-8") as fh:
+    fh.write("sink(stdout(), type = 'message')\noptions(width = 80)\n")
+    fh.write("files <- c(" + ", ".join(f'"{os.path.basename(f)}"' for f in files) + ")\n")
+    fh.write("for (i in seq_along(files)) {\n  cat(sprintf('<<<RBLOCK %d>>>\\n', i))\n"
+             "  r <- try(suppressPackageStartupMessages(source(files[i], print.eval = TRUE, echo = FALSE)), silent = TRUE)\n"
+             "  if (inherits(r, 'try-error')) cat('<<<RERROR>>>', conditionMessage(attr(r, 'condition')), '\\n')\n}\n")
+out = subprocess.run(["Rscript", "_rdriver.R"], cwd=workdir, capture_output=True, text=True, timeout=3000)
+parts = re.split(r"<<<RBLOCK (\d+)>>>\n", out.stdout)
+got = {int(parts[j]): parts[j + 1] for j in range(1, len(parts) - 1, 2)}
+n_checked = n_match = n_err = 0
+norm = lambda s: [re.sub(r"\s+$", "", l) for l in s.strip("\n").splitlines()]
+for k, (line, body, expected) in enumerate(rblocks, 1):
+    g = got.get(k, "")
+    if "<<<RERROR>>>" in g:
+        n_err += 1
+        print(f"  [R ERROR] block at line {line}: {g.split('<<<RERROR>>>', 1)[1].strip()[:200]}")
+        continue
+    if expected is None:
+        continue
+    n_checked += 1
+    a, b = norm(expected), norm(g)
+    if a == b:
+        n_match += 1
+    else:
+        print(f"  [R DIFF]  block at line {line}:")
+        for d in list(difflib.unified_diff(a, b, "page", "rerun", lineterm="", n=0))[2:14]:
+            print("          " + d[:160])
+print(f"  R summary: {len(rblocks)} r blocks, {n_checked} with printed output, {n_match} identical, "
+      f"{n_checked - n_match} differ, {n_err} errors" + (f"; Rscript stderr: {out.stderr.strip()[:200]}" if out.stderr.strip() else ""))

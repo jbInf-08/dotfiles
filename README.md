@@ -70,6 +70,7 @@ is `machine/bashrc.local`; on another machine, write your own.
 | `docker-unstick` | Remove stale socket files that stop Docker Desktop starting (run with Desktop quit) |
 | `pip-gutted-scan` | Find pip packages a conda/micromamba transaction has silently broken, in every environment; imports nothing |
 | `vault-linkcheck` | Find broken `[[wikilinks]]` in an Obsidian vault (`VAULT_DIR` or an argument; `--headings` checks headings too) |
+| `note-check-python`, `note-check-r` | Re-run a note's code blocks and diff the output against what the note prints |
 | `verify-install` | Check that the expected tools are present, environment by environment |
 | `smoke-test-f1` | End-to-end run of the core alignment and variant-calling toolchain, to catch tools that are present but broken |
 | `bgrun` | Run a long job as a transient systemd user unit so it survives the shell that started it |
